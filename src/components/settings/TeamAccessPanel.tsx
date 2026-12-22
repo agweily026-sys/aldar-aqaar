@@ -18,10 +18,11 @@ export const TeamAccessPanel: React.FC = () => {
   const {
     operators,
     activeOperator,
+    isOwnerSession,
     addOperator,
     updateOperator,
     toggleOperatorActive,
-    signInAsOperator,
+    impersonateOperator,
   } = useAuth();
 
   const [name, setName] = useState('');
@@ -64,7 +65,7 @@ export const TeamAccessPanel: React.FC = () => {
           </h3>
           <p className="text-xs text-[var(--brand-muted)] mt-0.5">
             لا يتطلب العمل على النظام حساب المالك؛ يمكن لكل عضو تسجيل الدخول
-            والعمل ضمن صلاحياته المحددة.
+            برمز PIN والعمل ضمن صلاحياته المحددة.
           </p>
         </div>
 
@@ -89,7 +90,7 @@ export const TeamAccessPanel: React.FC = () => {
             type="text"
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
-            placeholder="رقم الجوال"
+            placeholder="رقم الموبايل"
             className={INPUT_CLASS}
           />
           <input
@@ -205,15 +206,18 @@ export const TeamAccessPanel: React.FC = () => {
                     </td>
                     <td className="py-3.5 px-5">
                       <div className="flex items-center justify-center gap-2">
-                        {op.active && !isCurrent && (
-                          <button
-                            type="button"
-                            onClick={() => signInAsOperator(op.id)}
-                            className="px-2.5 py-1 rounded-lg border border-[var(--brand-border)] text-xs font-semibold hover:border-[var(--brand-accent)] cursor-pointer whitespace-nowrap"
-                          >
-                            تجربة الحساب
-                          </button>
-                        )}
+                        {isOwnerSession &&
+                          activeOperator.role === 'owner' &&
+                          op.active &&
+                          !isCurrent && (
+                            <button
+                              type="button"
+                              onClick={() => impersonateOperator(op.id)}
+                              className="px-2.5 py-1 rounded-lg border border-[var(--brand-border)] text-xs font-semibold hover:border-[var(--brand-accent)] cursor-pointer whitespace-nowrap"
+                            >
+                              تجربة الحساب
+                            </button>
+                          )}
                         <button
                           type="button"
                           onClick={() => toggleOperatorActive(op.id)}

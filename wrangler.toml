@@ -1,0 +1,12 @@
+name = "aldar-luxury-realestate"
+main = "worker/index.ts"
+compatibility_date = "2026-12-01"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+# Configure secret securely before deploying:
+# npx wrangler secret put SESSION_SECRET
+# Optional: override operators list via OPERATORS_JSON secret

@@ -30,6 +30,15 @@ import {
 } from '../services/formatters';
 import {DEFAULT_FIELD_SCHEMAS, createSeedDatabase} from '../services/seedData';
 import {storageAdapter} from '../services/storageAdapter';
+import {
+  clearStoredSession,
+  createLocalSession,
+  isWorkerConfigured,
+  loadStoredSession,
+  loginViaWorker,
+  logoutViaWorker,
+  saveStoredSession,
+} from '../services/workerClient';
 
 export interface ToastMessage {
   id: string;
@@ -41,13 +50,19 @@ interface AppStoreValue {
   db: AppDatabase;
   isLoading: boolean;
   isSignedIn: boolean;
+  sessionOperator: Operator | null;
   activeOperator: Operator;
+  isOwnerSession: boolean;
+  isImpersonating: boolean;
   toasts: ToastMessage[];
   notify: (text: string, tone?: ToastMessage['tone']) => void;
   dismissToast: (id: string) => void;
   // Auth / Team
-  signInAsOperator: (operatorId: string, pin?: string) => boolean;
-  signInWithEmail: (email: string, pin: string) => {ok: boolean; error?: string};
+  signInWithPin: (
+    pin: string,
+  ) => Promise<{ok: boolean; operator?: Operator; error?: string}>;
+  impersonateOperator: (operatorId: string) => boolean;
+  stopImpersonating: () => void;
   signOut: () => void;
   addOperator: (input: Omit<Operator, 'id' | 'createdAt'>) => void;
   updateOperator: (id: string, patch: Partial<Operator>) => void;
@@ -151,7 +166,9 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
 }) => {
   const [db, setDb] = useState<AppDatabase>(() => createSeedDatabase());
   const [isLoading, setIsLoading] = useState(true);
-  const [isSignedIn, setIsSignedIn] = useState(true);
+  // Never auto-login as owner on first load without a verified session
+  const [sessionOperatorId, setSessionOperatorId] = useState<string | null>(null);
+  const [impersonatedOperatorId, setImpersonatedOperatorId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const notify = useCallback(
@@ -173,7 +190,6 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
     let mounted = true;
     storageAdapter.load().then((loaded) => {
       if (!mounted) return;
-      // Re-evaluate installment overdue status based on current date
       const refreshedInstallments = loaded.installments.map((inst) => ({
         ...inst,
         status: computeInstallmentStatus(
@@ -183,6 +199,26 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
         ),
       }));
       setDb({...loaded, installments: refreshedInstallments});
+
+      // Restore ONLY a valid, non-expired authenticated session for an active operator
+      const storedSession = loadStoredSession();
+      if (storedSession) {
+        const matchedOp = loaded.operators.find(
+          (o) =>
+            o.id === storedSession.operatorId &&
+            o.role === storedSession.role &&
+            o.active,
+        );
+        if (matchedOp) {
+          setSessionOperatorId(matchedOp.id);
+        } else {
+          clearStoredSession();
+          setSessionOperatorId(null);
+        }
+      } else {
+        setSessionOperatorId(null);
+      }
+
       setIsLoading(false);
     });
     return () => {
@@ -202,71 +238,144 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
     });
   }, []);
 
-  const activeOperator = useMemo(() => {
-    const found = db.operators.find(
-      (o) => o.id === db.activeOperatorId && o.active,
+  const sessionOperator = useMemo(() => {
+    if (!sessionOperatorId) return null;
+    return (
+      db.operators.find((o) => o.id === sessionOperatorId && o.active) ?? null
     );
-    return found ?? db.operators.find((o) => o.active) ?? db.operators[0];
-  }, [db.operators, db.activeOperatorId]);
+  }, [db.operators, sessionOperatorId]);
 
-  const signInAsOperator = useCallback(
-    (operatorId: string, pin?: string): boolean => {
-      const target = db.operators.find((o) => o.id === operatorId && o.active);
-      if (!target) return false;
-      if (pin !== undefined && target.pin !== pin) return false;
-      commit((prev) => ({
-        ...prev,
-        activeOperatorId: target.id,
-        operators: prev.operators.map((op) =>
-          op.id === target.id
-            ? {...op, lastActiveAt: new Date().toISOString()}
-            : op,
-        ),
-      }));
-      setIsSignedIn(true);
-      notify(`تم الدخول بحساب ${target.name}`, 'info');
-      return true;
-    },
-    [db.operators, commit, notify],
+  const isSignedIn = Boolean(sessionOperator);
+  const isOwnerSession = sessionOperator?.role === 'owner';
+
+  const activeOperator = useMemo(() => {
+    if (isOwnerSession && impersonatedOperatorId) {
+      const target = db.operators.find(
+        (o) => o.id === impersonatedOperatorId && o.active,
+      );
+      if (target) return target;
+    }
+    return sessionOperator ?? db.operators[0];
+  }, [db.operators, isOwnerSession, impersonatedOperatorId, sessionOperator]);
+
+  const isImpersonating = Boolean(
+    isOwnerSession &&
+      sessionOperator &&
+      activeOperator &&
+      sessionOperator.id !== activeOperator.id,
   );
 
-  const signInWithEmail = useCallback(
-    (email: string, pin: string): {ok: boolean; error?: string} => {
-      const normalized = email.trim().toLowerCase();
-      const target = db.operators.find(
-        (o) => o.email.toLowerCase() === normalized,
-      );
-      if (!target) {
-        return {ok: false, error: 'البريد الإلكتروني غير مسجل في فريق العمل.'};
+  const requireOwnerSession = useCallback((): boolean => {
+    if (!isOwnerSession) {
+      notify('غير مصرح — هذا الإجراء مقتصر على المالك والمدير العام (403).', 'error');
+      return false;
+    }
+    return true;
+  }, [isOwnerSession, notify]);
+
+  const signInWithPin = useCallback(
+    async (
+      pin: string,
+    ): Promise<{ok: boolean; operator?: Operator; error?: string}> => {
+      const cleaned = pin.trim();
+      if (!cleaned) {
+        return {ok: false, error: 'يرجى إدخال رمز الدخول (PIN).'};
       }
-      if (!target.active) {
-        return {ok: false, error: 'هذا الحساب موقوف حالياً، تواصل مع المدير العام.'};
+
+      // If Cloudflare Worker API is configured, authenticate against it first
+      if (isWorkerConfigured()) {
+        const res = await loginViaWorker(cleaned);
+        if (!res.ok || !res.session) {
+          return {ok: false, error: res.error ?? 'رمز الدخول غير صحيح.'};
+        }
+        const localMatch = db.operators.find(
+          (o) => o.id === res.session?.operatorId && o.active,
+        );
+        if (!localMatch) {
+          return {ok: false, error: 'الحساب غير نشط أو غير موجود في النظام.'};
+        }
+        saveStoredSession(res.session);
+        setSessionOperatorId(localMatch.id);
+        setImpersonatedOperatorId(null);
+        commit((prev) => ({
+          ...prev,
+          operators: prev.operators.map((op) =>
+            op.id === localMatch.id
+              ? {...op, lastActiveAt: new Date().toISOString()}
+              : op,
+          ),
+        }));
+        notify(`أهلاً بك، ${localMatch.name}`);
+        return {ok: true, operator: localMatch};
       }
-      if (target.pin !== pin.trim()) {
+
+      // Local authenticated session mode (supports 1000, 2000, 3000, 4000 and newly added operators)
+      const matched = db.operators.find((o) => o.pin === cleaned);
+      if (!matched) {
         return {ok: false, error: 'رمز الدخول غير صحيح.'};
       }
+      if (!matched.active) {
+        return {
+          ok: false,
+          error: 'هذا الحساب موقوف حالياً، تواصل مع المالك والمدير العام.',
+        };
+      }
+
+      const session = createLocalSession(matched.id, matched.role);
+      saveStoredSession(session);
+      setSessionOperatorId(matched.id);
+      setImpersonatedOperatorId(null);
       commit((prev) => ({
         ...prev,
-        activeOperatorId: target.id,
         operators: prev.operators.map((op) =>
-          op.id === target.id
+          op.id === matched.id
             ? {...op, lastActiveAt: new Date().toISOString()}
             : op,
         ),
       }));
-      setIsSignedIn(true);
-      notify(`أهلاً بك، ${target.name}`);
-      return {ok: true};
+      notify(`أهلاً بك، ${matched.name}`);
+      return {ok: true, operator: matched};
     },
     [db.operators, commit, notify],
   );
 
+  const impersonateOperator = useCallback(
+    (operatorId: string): boolean => {
+      if (!isOwnerSession || !sessionOperator) {
+        notify('ميزة التبديل السريع وتجربة الحساب متاحة للمالك فقط.', 'error');
+        return false;
+      }
+      if (operatorId === sessionOperator.id) {
+        setImpersonatedOperatorId(null);
+        notify('تمت العودة إلى حساب المالك والمدير العام', 'info');
+        return true;
+      }
+      const target = db.operators.find((o) => o.id === operatorId && o.active);
+      if (!target) return false;
+      setImpersonatedOperatorId(target.id);
+      notify(`معاينة النظام بصلاحيات: ${target.name}`, 'info');
+      return true;
+    },
+    [isOwnerSession, sessionOperator, db.operators, notify],
+  );
+
+  const stopImpersonating = useCallback(() => {
+    if (!isOwnerSession) return;
+    setImpersonatedOperatorId(null);
+    notify('تمت العودة إلى حساب المالك والمدير العام', 'info');
+  }, [isOwnerSession, notify]);
+
   const signOut = useCallback(() => {
-    setIsSignedIn(false);
+    clearStoredSession();
+    void logoutViaWorker();
+    setSessionOperatorId(null);
+    setImpersonatedOperatorId(null);
+    window.history.replaceState(null, '', '/');
   }, []);
 
   const addOperator = useCallback(
     (input: Omit<Operator, 'id' | 'createdAt'>) => {
+      if (!requireOwnerSession()) return;
       const newOp: Operator = {
         ...input,
         id: generateId('op'),
@@ -287,11 +396,12 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
       }));
       notify(`تمت إضافة المشغل ${newOp.name}`);
     },
-    [commit, activeOperator, notify],
+    [commit, activeOperator, notify, requireOwnerSession],
   );
 
   const updateOperator = useCallback(
     (id: string, patch: Partial<Operator>) => {
+      if (!requireOwnerSession()) return;
       commit((prev) => ({
         ...prev,
         operators: prev.operators.map((op) =>
@@ -300,11 +410,12 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
       }));
       notify('تم تحديث بيانات المشغل والصلاحيات');
     },
-    [commit, notify],
+    [commit, notify, requireOwnerSession],
   );
 
   const toggleOperatorActive = useCallback(
     (id: string) => {
+      if (!requireOwnerSession()) return;
       commit((prev) => {
         const target = prev.operators.find((o) => o.id === id);
         if (!target) return prev;
@@ -346,11 +457,12 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
         };
       });
     },
-    [commit, activeOperator, notify],
+    [commit, activeOperator, notify, requireOwnerSession],
   );
 
   const updateSettings = useCallback(
     (patch: Partial<AgencySettings>) => {
+      if (!requireOwnerSession()) return;
       commit((prev) => ({
         ...prev,
         settings: {
@@ -373,7 +485,7 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
       }));
       notify('تم حفظ إعدادات الهوية بنجاح');
     },
-    [commit, activeOperator, notify],
+    [commit, activeOperator, notify, requireOwnerSession],
   );
 
   const addCustomField = useCallback(
@@ -381,6 +493,7 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
       entity: FieldEntity,
       field: Omit<FieldDefinition, 'id' | 'entity' | 'builtIn' | 'order'>,
     ) => {
+      if (!requireOwnerSession()) return;
       commit((prev) => {
         const current = prev.fieldSchemas[entity];
         const maxOrder = current.reduce((m, f) => Math.max(m, f.order), 0);
@@ -414,7 +527,7 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
       });
       notify(`تمت إضافة الحقل "${field.label}" بنجاح`);
     },
-    [commit, activeOperator, notify],
+    [commit, activeOperator, notify, requireOwnerSession],
   );
 
   const updateField = useCallback(
@@ -423,6 +536,7 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
       fieldId: string,
       patch: Partial<FieldDefinition>,
     ) => {
+      if (!requireOwnerSession()) return;
       commit((prev) => ({
         ...prev,
         fieldSchemas: {
@@ -433,11 +547,12 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
         },
       }));
     },
-    [commit],
+    [commit, requireOwnerSession],
   );
 
   const deleteCustomField = useCallback(
     (entity: FieldEntity, fieldId: string) => {
+      if (!requireOwnerSession()) return;
       commit((prev) => {
         const target = prev.fieldSchemas[entity].find((f) => f.id === fieldId);
         if (!target || target.builtIn) return prev;
@@ -451,11 +566,12 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
       });
       notify('تم حذف الحقل المخصص');
     },
-    [commit, notify],
+    [commit, notify, requireOwnerSession],
   );
 
   const reorderField = useCallback(
     (entity: FieldEntity, fieldId: string, direction: 'up' | 'down') => {
+      if (!requireOwnerSession()) return;
       commit((prev) => {
         const sorted = [...prev.fieldSchemas[entity]].sort(
           (a, b) => a.order - b.order,
@@ -477,11 +593,12 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
         };
       });
     },
-    [commit],
+    [commit, requireOwnerSession],
   );
 
   const resetFieldSchema = useCallback(
     (entity: FieldEntity) => {
+      if (!requireOwnerSession()) return;
       commit((prev) => ({
         ...prev,
         fieldSchemas: {
@@ -491,7 +608,7 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
       }));
       notify('تمت استعادة الحقول الافتراضية للنموذج');
     },
-    [commit, notify],
+    [commit, notify, requireOwnerSession],
   );
 
   const saveProperty = useCallback(
@@ -940,35 +1057,42 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
   );
 
   const exportDatabaseJson = useCallback(() => {
+    if (!requireOwnerSession()) return '{}';
     return storageAdapter.exportJson(db);
-  }, [db]);
+  }, [db, requireOwnerSession]);
 
   const importDatabaseJson = useCallback(
     async (raw: string) => {
+      if (!requireOwnerSession()) return;
       const imported = await storageAdapter.importJson(raw);
       setDb(imported);
       notify('تم استيراد النسخة الاحتياطية بنجاح');
     },
-    [notify],
+    [notify, requireOwnerSession],
   );
 
   const resetDatabase = useCallback(async () => {
+    if (!requireOwnerSession()) return;
     const seed = await storageAdapter.reset();
     setDb(seed);
     notify('تمت استعادة البيانات التجريبية الافتراضية');
-  }, [notify]);
+  }, [notify, requireOwnerSession]);
 
   const value = useMemo<AppStoreValue>(
     () => ({
       db,
       isLoading,
       isSignedIn,
+      sessionOperator,
       activeOperator,
+      isOwnerSession,
+      isImpersonating,
       toasts,
       notify,
       dismissToast,
-      signInAsOperator,
-      signInWithEmail,
+      signInWithPin,
+      impersonateOperator,
+      stopImpersonating,
       signOut,
       addOperator,
       updateOperator,
@@ -995,12 +1119,16 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
       db,
       isLoading,
       isSignedIn,
+      sessionOperator,
       activeOperator,
+      isOwnerSession,
+      isImpersonating,
       toasts,
       notify,
       dismissToast,
-      signInAsOperator,
-      signInWithEmail,
+      signInWithPin,
+      impersonateOperator,
+      stopImpersonating,
       signOut,
       addOperator,
       updateOperator,

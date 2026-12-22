@@ -1,4 +1,4 @@
-import React, {useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {X} from 'lucide-react';
 import {LoginScreen} from './components/auth/LoginScreen';
 import {ClientFormModal} from './components/clients/ClientFormModal';
@@ -19,6 +19,12 @@ import {SettingsView} from './components/settings/SettingsView';
 import {AppStoreProvider, useAppStore} from './context/AppStoreContext';
 import {useAuth} from './context/AuthContext';
 import {
+  ROLE_DEFAULT_TAB,
+  canAccessTab,
+  parseTabFromLocation,
+  resolveAllowedTab,
+} from './services/permissions';
+import {
   ClientRecord,
   ContractRecord,
   NavigationTab,
@@ -27,8 +33,8 @@ import {
 } from './types';
 
 const AppShell: React.FC = () => {
-  const {isLoading, toasts, dismissToast} = useAppStore();
-  const {isSignedIn, can} = useAuth();
+  const {isLoading, toasts, dismissToast, notify} = useAppStore();
+  const {isSignedIn, activeOperator, isOwnerSession, can} = useAuth();
 
   const [activeTab, setActiveTab] = useState<NavigationTab>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -65,6 +71,73 @@ const AppShell: React.FC = () => {
     null,
   );
 
+  // Central Route Guard: always enforce role-allowed tabs & rewrite URL if unauthorized
+  const navigateGuarded = useCallback(
+    (requested: NavigationTab, options?: {silent?: boolean}) => {
+      if (!isSignedIn) return;
+      const role = activeOperator.role;
+      const isSettingsBlocked =
+        requested === 'settings' && (!isOwnerSession || role !== 'owner');
+      const allowed = !isSettingsBlocked && canAccessTab(role, requested);
+
+      if (!allowed) {
+        const fallback = ROLE_DEFAULT_TAB[role];
+        setActiveTab(fallback);
+        window.history.replaceState(null, '', `/${fallback}`);
+        if (!options?.silent) {
+          notify('تم توجيهك إلى صفحتك المصرّح بها وفق صلاحيات حسابك.', 'info');
+        }
+        return;
+      }
+
+      setActiveTab(requested);
+      const nextPath = `/${requested}`;
+      if (window.location.pathname !== nextPath || window.location.hash || window.location.search) {
+        window.history.replaceState(null, '', nextPath);
+      }
+    },
+    [isSignedIn, activeOperator.role, isOwnerSession, notify],
+  );
+
+  // On sign-in, operator change, or impersonation switch: enforce landing page / route guard
+  useEffect(() => {
+    if (!isSignedIn) {
+      setPropertyFormOpen(false);
+      setSheetProperty(null);
+      setClientFormOpen(false);
+      setContractFormOpen(false);
+      setPrintingContract(null);
+      setPaymentModalOpen(false);
+      setPrintingReceipt(null);
+      return;
+    }
+
+    const requested = parseTabFromLocation(window.location);
+    const resolved = resolveAllowedTab(activeOperator.role, requested);
+    const blocked = Boolean(requested && requested !== resolved);
+
+    setActiveTab(resolved);
+    window.history.replaceState(null, '', `/${resolved}`);
+    if (blocked) {
+      notify('تم توجيهك إلى صفحتك المصرّح بها وفق صلاحيات حسابك.', 'info');
+    }
+  }, [isSignedIn, activeOperator.id, activeOperator.role, notify]);
+
+  // Listen for browser back/forward or manual hash edits
+  useEffect(() => {
+    if (!isSignedIn) return;
+    const syncFromUrl = () => {
+      const requested = parseTabFromLocation(window.location);
+      navigateGuarded(requested ?? ROLE_DEFAULT_TAB[activeOperator.role]);
+    };
+    window.addEventListener('popstate', syncFromUrl);
+    window.addEventListener('hashchange', syncFromUrl);
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl);
+      window.removeEventListener('hashchange', syncFromUrl);
+    };
+  }, [isSignedIn, activeOperator.role, navigateGuarded]);
+
   if (isLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--brand-canvas)]">
@@ -75,21 +148,29 @@ const AppShell: React.FC = () => {
     );
   }
 
+  // Strictly require authenticated PIN session before rendering any dashboard/settings UI
   if (!isSignedIn) {
     return <LoginScreen />;
   }
 
+  const safeActiveTab = canAccessTab(activeOperator.role, activeTab)
+    ? activeTab
+    : ROLE_DEFAULT_TAB[activeOperator.role];
+
   const openNewProperty = () => {
+    if (!can('properties.create')) return;
     setEditingProperty(null);
     setPropertyFormOpen(true);
   };
 
   const openNewClient = () => {
+    if (!can('clients.create')) return;
     setEditingClient(null);
     setClientFormOpen(true);
   };
 
   const openNewContract = () => {
+    if (!can('contracts.create')) return;
     setEditingContract(null);
     setDuplicatingContract(null);
     setContractFormOpen(true);
@@ -98,6 +179,7 @@ const AppShell: React.FC = () => {
   const openRecordPayment = (
     preset?: {contractId: string; installmentId: string; amount: number},
   ) => {
+    if (!can('payments.create')) return;
     setPaymentPreset(preset ?? null);
     setPaymentModalOpen(true);
   };
@@ -105,16 +187,16 @@ const AppShell: React.FC = () => {
   let primaryActionLabel: string | undefined;
   let onPrimaryAction: (() => void) | undefined;
 
-  if (activeTab === 'properties' && can('properties.create')) {
+  if (safeActiveTab === 'properties' && can('properties.create')) {
     primaryActionLabel = 'إضافة عقار';
     onPrimaryAction = openNewProperty;
-  } else if (activeTab === 'clients' && can('clients.create')) {
+  } else if (safeActiveTab === 'clients' && can('clients.create')) {
     primaryActionLabel = 'إضافة عميل';
     onPrimaryAction = openNewClient;
-  } else if (activeTab === 'contracts' && can('contracts.create')) {
+  } else if (safeActiveTab === 'contracts' && can('contracts.create')) {
     primaryActionLabel = 'إنشاء عقد';
     onPrimaryAction = openNewContract;
-  } else if (activeTab === 'payments' && can('payments.create')) {
+  } else if (safeActiveTab === 'payments' && can('payments.create')) {
     primaryActionLabel = 'تسجيل دفعة';
     onPrimaryAction = () => openRecordPayment();
   }
@@ -122,24 +204,24 @@ const AppShell: React.FC = () => {
   return (
     <div className="min-h-screen flex bg-[var(--brand-canvas)] text-[var(--brand-ink)]">
       <Sidebar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        activeTab={safeActiveTab}
+        onSelectTab={(tab) => navigateGuarded(tab)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
         <Topbar
-          activeTab={activeTab}
+          activeTab={safeActiveTab}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           primaryActionLabel={primaryActionLabel}
           onPrimaryAction={onPrimaryAction}
         />
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto no-print">
-          {activeTab === 'dashboard' && (
+          {safeActiveTab === 'dashboard' && canAccessTab(activeOperator.role, 'dashboard') && (
             <DashboardView
-              onNavigate={setActiveTab}
+              onNavigate={(tab) => navigateGuarded(tab)}
               onQuickAddProperty={openNewProperty}
               onQuickAddClient={openNewClient}
               onQuickAddContract={openNewContract}
@@ -147,7 +229,7 @@ const AppShell: React.FC = () => {
             />
           )}
 
-          {activeTab === 'properties' && (
+          {safeActiveTab === 'properties' && canAccessTab(activeOperator.role, 'properties') && (
             <PropertiesView
               onAdd={openNewProperty}
               onEdit={(prop) => {
@@ -158,7 +240,7 @@ const AppShell: React.FC = () => {
             />
           )}
 
-          {activeTab === 'clients' && (
+          {safeActiveTab === 'clients' && canAccessTab(activeOperator.role, 'clients') && (
             <ClientsView
               onEdit={(cl) => {
                 setEditingClient(cl);
@@ -167,7 +249,7 @@ const AppShell: React.FC = () => {
             />
           )}
 
-          {activeTab === 'contracts' && (
+          {safeActiveTab === 'contracts' && canAccessTab(activeOperator.role, 'contracts') && (
             <ContractsView
               onEdit={(ct) => {
                 setDuplicatingContract(null);
@@ -183,14 +265,16 @@ const AppShell: React.FC = () => {
             />
           )}
 
-          {activeTab === 'payments' && (
+          {safeActiveTab === 'payments' && canAccessTab(activeOperator.role, 'payments') && (
             <PaymentsView
               onRecordPayment={openRecordPayment}
               onPrintReceipt={(pay) => setPrintingReceipt(pay)}
             />
           )}
 
-          {activeTab === 'settings' && <SettingsView />}
+          {safeActiveTab === 'settings' &&
+            isOwnerSession &&
+            activeOperator.role === 'owner' && <SettingsView />}
         </main>
       </div>
 

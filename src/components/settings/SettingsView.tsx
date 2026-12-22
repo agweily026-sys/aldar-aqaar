@@ -19,18 +19,18 @@ const TABS: Array<{
 ];
 
 export const SettingsView: React.FC = () => {
-  const {can} = useAuth();
+  const {can, isOwnerSession, activeOperator} = useAuth();
   const [activeSubTab, setActiveSubTab] = useState<SettingsSubTab>('branding');
 
-  if (!can('settings.view')) {
+  if (!isOwnerSession || activeOperator.role !== 'owner' || !can('settings.view')) {
     return (
       <div className="rounded-xl border border-[var(--brand-border)] bg-[var(--brand-surface)] p-12 text-center">
         <h2 className="font-display font-bold text-lg text-[var(--brand-ink)]">
-          وصول مقيّد بالصلاحيات
+          وصول مقيّد بالصلاحيات (403 Forbidden)
         </h2>
         <p className="text-sm text-[var(--brand-muted)] mt-2">
-          تقتصر إعدادات الهوية البيضاء ومنشئ الحقول وإدارة الفريق على دور المالك
-          والمدير العام.
+          تقتصر إعدادات الهوية البيضاء ومنشئ الحقول وإدارة الفريق والتخزين على
+          المالك والمدير العام فقط.
         </p>
       </div>
     );

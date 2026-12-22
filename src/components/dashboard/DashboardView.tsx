@@ -34,7 +34,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onQuickRecordPayment,
 }) => {
   const {settings} = useAgencySettings();
-  const {can} = useAuth();
+  const {can, canViewTab} = useAuth();
   const {properties, contracts, installments, payments, clients, activities} =
     useData();
 
@@ -56,7 +56,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       })
       .reduce((sum, p) => sum + p.amount, 0);
 
-    // Fallback note: if no payment in exact current month, show recent 30 days sum so KPI is meaningful
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
     const collectedLast30 = payments
@@ -120,37 +119,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       label: 'إجمالي العقارات',
       value: String(stats.totalProperties),
       sub: `قيمة المحفظة ${formatMoney(stats.portfolioValue, settings.defaultCurrency)}`,
-      onClick: () => onNavigate('properties'),
+      targetTab: 'properties' as NavigationTab,
     },
     {
       label: 'للبيع',
       value: String(stats.forSale),
       sub: 'وحدات متاحة للتملك',
-      onClick: () => onNavigate('properties'),
+      targetTab: 'properties' as NavigationTab,
     },
     {
       label: 'للإيجار',
       value: String(stats.forRent),
       sub: 'وحدات جاهزة للتأجير',
-      onClick: () => onNavigate('properties'),
+      targetTab: 'properties' as NavigationTab,
     },
     {
       label: 'العقود السارية',
       value: String(stats.activeContracts),
       sub: `من أصل ${contracts.length} عقد مسجل`,
-      onClick: () => onNavigate('contracts'),
+      targetTab: 'contracts' as NavigationTab,
     },
     {
       label: stats.collectedLabel,
       value: formatMoney(stats.collectedThisMonth, settings.defaultCurrency),
       sub: `${payments.length} سند قبض مسجل`,
-      onClick: () => onNavigate('payments'),
+      targetTab: 'payments' as NavigationTab,
     },
     {
       label: 'دفعات متأخرة',
       value: formatMoney(stats.overdueTotal, settings.defaultCurrency),
       sub: `${stats.overdueCount} أقساط بحاجة للمتابعة`,
-      onClick: () => onNavigate('payments'),
+      targetTab: 'payments' as NavigationTab,
       alert: stats.overdueCount > 0,
     },
   ];
@@ -225,31 +224,59 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* KPI Grid (6 concise metrics) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-        {kpiCards.map((card) => (
-          <button
-            key={card.label}
-            type="button"
-            onClick={card.onClick}
-            className="text-right rounded-xl border border-[var(--brand-border)] bg-[var(--brand-surface)] p-5 hover:border-[var(--brand-accent)] transition-colors cursor-pointer group"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[var(--brand-muted)]">
-                {card.label}
-              </span>
-              <ArrowUpLeft className="w-4 h-4 text-[var(--brand-muted)]/60 group-hover:text-[var(--brand-accent)] transition-colors" />
-            </div>
-            <div
-              className={`font-display font-bold text-2xl sm:text-[26px] mt-2 tabular-nums ${
-                card.alert ? 'text-red-800' : 'text-[var(--brand-ink)]'
-              }`}
+        {kpiCards.map((card) => {
+          const allowed = canViewTab(card.targetTab);
+          if (!allowed) {
+            return (
+              <div
+                key={card.label}
+                className="text-right rounded-xl border border-[var(--brand-border)] bg-[var(--brand-surface)] p-5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[var(--brand-muted)]">
+                    {card.label}
+                  </span>
+                </div>
+                <div
+                  className={`font-display font-bold text-2xl sm:text-[26px] mt-2 tabular-nums ${
+                    card.alert ? 'text-red-800' : 'text-[var(--brand-ink)]'
+                  }`}
+                >
+                  {card.value}
+                </div>
+                <div className="text-xs text-[var(--brand-muted)] mt-1.5 tabular-nums">
+                  {card.sub}
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <button
+              key={card.label}
+              type="button"
+              onClick={() => onNavigate(card.targetTab)}
+              className="text-right rounded-xl border border-[var(--brand-border)] bg-[var(--brand-surface)] p-5 hover:border-[var(--brand-accent)] transition-colors cursor-pointer group"
             >
-              {card.value}
-            </div>
-            <div className="text-xs text-[var(--brand-muted)] mt-1.5 tabular-nums">
-              {card.sub}
-            </div>
-          </button>
-        ))}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[var(--brand-muted)]">
+                  {card.label}
+                </span>
+                <ArrowUpLeft className="w-4 h-4 text-[var(--brand-muted)]/60 group-hover:text-[var(--brand-accent)] transition-colors" />
+              </div>
+              <div
+                className={`font-display font-bold text-2xl sm:text-[26px] mt-2 tabular-nums ${
+                  card.alert ? 'text-red-800' : 'text-[var(--brand-ink)]'
+                }`}
+              >
+                {card.value}
+              </div>
+              <div className="text-xs text-[var(--brand-muted)] mt-1.5 tabular-nums">
+                {card.sub}
+              </div>
+            </button>
+          );
+        })}
       </div>
 
       {/* Two-Column Operational Panel */}
@@ -265,14 +292,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 متابعة فورية للأقساط المستحقة والمتأخرة
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('payments')}
-              className="text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer hover:underline"
-              style={{color: 'var(--brand-accent)'}}
-            >
-              عرض الكل
-            </button>
+            {canViewTab('payments') && (
+              <button
+                type="button"
+                onClick={() => onNavigate('payments')}
+                className="text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer hover:underline"
+                style={{color: 'var(--brand-accent)'}}
+              >
+                عرض الكل
+              </button>
+            )}
           </div>
 
           {stats.overdueList.length === 0 ? (

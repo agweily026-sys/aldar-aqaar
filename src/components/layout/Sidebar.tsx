@@ -6,6 +6,7 @@ import {
   FileText,
   LayoutDashboard,
   LogOut,
+  RotateCcw,
   Settings,
   Users,
   X,
@@ -13,7 +14,7 @@ import {
 import {useAgencySettings} from '../../context/AgencySettingsContext';
 import {useAuth} from '../../context/AuthContext';
 import {ROLE_LABELS} from '../../services/permissions';
-import {NavigationTab, Permission} from '../../types';
+import {NavigationTab} from '../../types';
 import {BrandLogo} from '../common/BrandLogo';
 
 interface SidebarProps {
@@ -27,39 +28,13 @@ const NAV_ITEMS: Array<{
   id: NavigationTab;
   label: string;
   icon: React.FC<{className?: string}>;
-  permission?: Permission;
 }> = [
   {id: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard},
-  {
-    id: 'properties',
-    label: 'العقارات',
-    icon: Building2,
-    permission: 'properties.view',
-  },
-  {
-    id: 'clients',
-    label: 'العملاء',
-    icon: Users,
-    permission: 'clients.view',
-  },
-  {
-    id: 'contracts',
-    label: 'العقود',
-    icon: FileText,
-    permission: 'contracts.view',
-  },
-  {
-    id: 'payments',
-    label: 'الدفعات والأقساط',
-    icon: CreditCard,
-    permission: 'payments.view',
-  },
-  {
-    id: 'settings',
-    label: 'الإعدادات والصلاحيات',
-    icon: Settings,
-    permission: 'settings.view',
-  },
+  {id: 'properties', label: 'العقارات', icon: Building2},
+  {id: 'clients', label: 'العملاء', icon: Users},
+  {id: 'contracts', label: 'العقود', icon: FileText},
+  {id: 'payments', label: 'الدفعات والأقساط', icon: CreditCard},
+  {id: 'settings', label: 'الإعدادات والصلاحيات', icon: Settings},
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -69,11 +44,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
 }) => {
   const {settings} = useAgencySettings();
-  const {activeOperator, operators, can, signInAsOperator, signOut} = useAuth();
+  const {
+    activeOperator,
+    operators,
+    isOwnerSession,
+    isImpersonating,
+    canViewTab,
+    impersonateOperator,
+    stopImpersonating,
+    signOut,
+  } = useAuth();
 
-  const visibleItems = NAV_ITEMS.filter(
-    (item) => !item.permission || can(item.permission),
-  );
+  // Strictly show ONLY tabs permitted for the active role
+  const visibleItems = NAV_ITEMS.filter((item) => canViewTab(item.id));
 
   const sidebarContent = (
     <div className="flex flex-col h-full bg-[var(--brand-surface)] border-l border-[var(--brand-border)]">
@@ -86,7 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {settings.name}
             </div>
             <div className="text-[11px] text-[var(--brand-muted)] truncate mt-0.5">
-              {settings.city} · رخصة {settings.licenseNumber}
+              {settings.city} · ترخيص {settings.licenseNumber}
             </div>
           </div>
         </div>
@@ -101,7 +84,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Primary Navigation */}
-      <nav className="flex-1 overflow-y-auto px-3 py-5 flex flex-col gap-1" aria-label="القائمة الرئيسية">
+      <nav
+        className="flex-1 overflow-y-auto px-3 py-5 flex flex-col gap-1"
+        aria-label="القائمة الرئيسية"
+      >
         {visibleItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
@@ -113,15 +99,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onSelectTab(item.id);
                 onCloseMobile();
               }}
-              className={`group w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+              className={`group w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
                 isActive
                   ? 'text-white'
                   : 'text-[var(--brand-ink)]/80 hover:bg-[var(--brand-surface-muted)] hover:text-[var(--brand-ink)]'
               }`}
               style={
-                isActive
-                  ? {backgroundColor: 'var(--brand-primary)'}
-                  : undefined
+                isActive ? {backgroundColor: 'var(--brand-primary)'} : undefined
               }
             >
               <span className="flex items-center gap-3">
@@ -142,45 +126,64 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </nav>
 
-      {/* Active Operator & Quick Switcher */}
-      <div className="p-4 border-t border-[var(--brand-border-subtle)] bg-[var(--brand-canvas)]/60">
-        <div className="flex items-center justify-between gap-2 mb-3">
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-[var(--brand-ink)] truncate">
-              {activeOperator.name}
-            </div>
-            <div className="text-[11px] text-[var(--brand-muted)] truncate">
-              {ROLE_LABELS[activeOperator.role]}
-            </div>
+      {/* Active Operator Footer */}
+      <div className="p-4 border-t border-[var(--brand-border-subtle)] bg-[var(--brand-canvas)]/60 space-y-3">
+        <div className="min-w-0">
+          <div className="text-sm font-semibold text-[var(--brand-ink)] truncate">
+            {activeOperator.name}
           </div>
-          <button
-            type="button"
-            onClick={signOut}
-            title="تسجيل الخروج والتبديل"
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-[var(--brand-muted)] hover:text-red-700 hover:bg-red-50 transition-colors shrink-0"
-            aria-label="تسجيل الخروج"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+          <div className="text-[11px] text-[var(--brand-muted)] truncate mt-0.5">
+            {ROLE_LABELS[activeOperator.role]}
+          </div>
         </div>
 
-        <label className="block text-[11px] font-medium text-[var(--brand-muted)] mb-1">
-          تبديل سريع للمشغّل
-        </label>
-        <select
-          value={activeOperator.id}
-          onChange={(e) => signInAsOperator(e.target.value)}
-          className="w-full rounded-lg border border-[var(--brand-border)] bg-[var(--brand-surface)] px-2.5 py-2 text-xs font-medium text-[var(--brand-ink)] focus:border-[var(--brand-accent)] focus:outline-none"
-          aria-label="تبديل المشغل النشط"
+        {/* Owner-Only Quick Operator Switcher */}
+        {isOwnerSession && (
+          <div className="space-y-2 pt-2 border-t border-[var(--brand-border-subtle)]">
+            <label
+              htmlFor="owner-quick-switch"
+              className="block text-[11px] font-medium text-[var(--brand-muted)]"
+            >
+              تبديل سريع للمشغّل
+            </label>
+            <select
+              id="owner-quick-switch"
+              value={activeOperator.id}
+              onChange={(e) => impersonateOperator(e.target.value)}
+              className="w-full rounded-lg border border-[var(--brand-border)] bg-[var(--brand-surface)] px-2.5 py-2 text-xs font-medium text-[var(--brand-ink)] focus:border-[var(--brand-accent)] focus:outline-none"
+              aria-label="تبديل المشغل النشط"
+            >
+              {operators
+                .filter((o) => o.active)
+                .map((op) => (
+                  <option key={op.id} value={op.id}>
+                    {op.name} — {ROLE_LABELS[op.role]}
+                  </option>
+                ))}
+            </select>
+
+            {isImpersonating && (
+              <button
+                type="button"
+                onClick={stopImpersonating}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--brand-accent)] bg-[var(--brand-accent-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--brand-ink)] hover:opacity-90 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-[var(--brand-accent)]" />
+                <span>العودة لحساب المالك</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Prominent Logout Button Visible to ALL Roles */}
+        <button
+          type="button"
+          onClick={signOut}
+          className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 transition-colors cursor-pointer"
         >
-          {operators
-            .filter((o) => o.active)
-            .map((op) => (
-              <option key={op.id} value={op.id}>
-                {op.name} — {ROLE_LABELS[op.role]}
-              </option>
-            ))}
-        </select>
+          <LogOut className="w-4 h-4" />
+          <span>تسجيل الخروج</span>
+        </button>
       </div>
     </div>
   );
