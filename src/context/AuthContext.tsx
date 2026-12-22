@@ -1,8 +1,7 @@
 import {
-  ROLE_ALLOWED_TABS,
-  ROLE_DEFAULT_TAB,
-  canAccessTab,
-  hasPermission,
+  getAllowedTabsFromPermissions,
+  getDefaultTabFromAllowed,
+  resolveEffectivePermissions,
 } from '../services/permissions';
 import {NavigationTab, Permission} from '../types';
 import {useAppStore} from './AppStoreContext';
@@ -22,16 +21,27 @@ export function useAuth() {
     addOperator,
     updateOperator,
     toggleOperatorActive,
+    toggleRolePermission,
+    resetRolePermissions,
+    setOperatorPermissionOverrides,
   } = useAppStore();
 
+  const effectivePermissions = resolveEffectivePermissions(
+    activeOperator,
+    db.rolePermissions,
+  );
+
   const can = (permission: Permission): boolean =>
-    hasPermission(activeOperator.role, permission);
+    effectivePermissions.includes(permission);
 
-  const canViewTab = (tab: NavigationTab): boolean =>
-    canAccessTab(activeOperator.role, tab);
+  const allowedTabs = getAllowedTabsFromPermissions(
+    activeOperator.role,
+    effectivePermissions,
+  );
 
-  const allowedTabs = ROLE_ALLOWED_TABS[activeOperator.role];
-  const defaultTab = ROLE_DEFAULT_TAB[activeOperator.role];
+  const canViewTab = (tab: NavigationTab): boolean => allowedTabs.includes(tab);
+
+  const defaultTab = getDefaultTabFromAllowed(activeOperator.role, allowedTabs);
 
   return {
     isSignedIn,
@@ -40,6 +50,8 @@ export function useAuth() {
     isOwnerSession,
     isImpersonating,
     operators: db.operators,
+    rolePermissions: db.rolePermissions,
+    effectivePermissions,
     allowedTabs,
     defaultTab,
     can,
@@ -51,5 +63,8 @@ export function useAuth() {
     addOperator,
     updateOperator,
     toggleOperatorActive,
+    toggleRolePermission,
+    resetRolePermissions,
+    setOperatorPermissionOverrides,
   };
 }

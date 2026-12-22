@@ -59,6 +59,7 @@ export class LocalStorageAdapter implements StorageAdapter {
             ? parsed.operators
             : fallback.operators,
         activeOperatorId: parsed.activeOperatorId ?? fallback.activeOperatorId,
+        rolePermissions: parsed.rolePermissions,
         fieldSchemas: parsed.fieldSchemas
           ? {
               property: parsed.fieldSchemas.property ?? fallback.fieldSchemas.property,

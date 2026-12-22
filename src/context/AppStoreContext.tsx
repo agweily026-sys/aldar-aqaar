@@ -16,8 +16,11 @@ import {
   FieldEntity,
   InstallmentRecord,
   Operator,
+  OperatorPermissionOverrides,
+  OperatorRole,
   PaymentMethod,
   PaymentRecord,
+  Permission,
   PropertyRecord,
 } from '../types';
 import {
@@ -28,6 +31,11 @@ import {
   hexToRgba,
   todayIso,
 } from '../services/formatters';
+import {
+  ROLE_LABELS,
+  getRolePermissions,
+  isOwnerOnlyPermission,
+} from '../services/permissions';
 import {DEFAULT_FIELD_SCHEMAS, createSeedDatabase} from '../services/seedData';
 import {storageAdapter} from '../services/storageAdapter';
 import {
@@ -67,6 +75,12 @@ interface AppStoreValue {
   addOperator: (input: Omit<Operator, 'id' | 'createdAt'>) => void;
   updateOperator: (id: string, patch: Partial<Operator>) => void;
   toggleOperatorActive: (id: string) => void;
+  toggleRolePermission: (role: OperatorRole, permission: Permission) => void;
+  resetRolePermissions: () => void;
+  setOperatorPermissionOverrides: (
+    operatorId: string,
+    overrides: OperatorPermissionOverrides | undefined,
+  ) => void;
   // Settings / White Label
   updateSettings: (patch: Partial<AgencySettings>) => void;
   // Field Builder
@@ -456,6 +470,103 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
           ].slice(0, 60),
         };
       });
+    },
+    [commit, activeOperator, notify, requireOwnerSession],
+  );
+
+  const toggleRolePermission = useCallback(
+    (role: OperatorRole, permission: Permission) => {
+      if (!requireOwnerSession()) return;
+      if (role === 'owner' || isOwnerOnlyPermission(permission)) {
+        notify('صلاحيات الإدارة الحساسة مقفلة للمالك فقط.', 'info');
+        return;
+      }
+      commit((prev) => {
+        const current = getRolePermissions(role, prev.rolePermissions);
+        const exists = current.includes(permission);
+        const nextList = exists
+          ? current.filter((p) => p !== permission)
+          : [...current, permission];
+        return {
+          ...prev,
+          rolePermissions: {
+            ...prev.rolePermissions,
+            [role]: nextList,
+          },
+          activities: [
+            makeActivity(
+              activeOperator,
+              exists
+                ? `إلغاء صلاحية من دور ${ROLE_LABELS[role]}`
+                : `منح صلاحية لدور ${ROLE_LABELS[role]}`,
+              'team',
+              permission,
+            ),
+            ...prev.activities,
+          ].slice(0, 60),
+        };
+      });
+      notify(`تم تحديث صلاحيات دور ${ROLE_LABELS[role]}`);
+    },
+    [commit, activeOperator, notify, requireOwnerSession],
+  );
+
+  const resetRolePermissions = useCallback(() => {
+    if (!requireOwnerSession()) return;
+    commit((prev) => ({
+      ...prev,
+      rolePermissions: undefined,
+      activities: [
+        makeActivity(
+          activeOperator,
+          'استعادة الصلاحيات الافتراضية لجميع الأدوار',
+          'team',
+          'الأدوار',
+        ),
+        ...prev.activities,
+      ].slice(0, 60),
+    }));
+    notify('تمت استعادة الصلاحيات الافتراضية لجميع الأدوار');
+  }, [commit, activeOperator, notify, requireOwnerSession]);
+
+  const setOperatorPermissionOverrides = useCallback(
+    (
+      operatorId: string,
+      overrides: OperatorPermissionOverrides | undefined,
+    ) => {
+      if (!requireOwnerSession()) return;
+      commit((prev) => {
+        const target = prev.operators.find((o) => o.id === operatorId);
+        if (!target || target.role === 'owner') return prev;
+        const cleanGrant = (overrides?.grant ?? []).filter(
+          (p) => !isOwnerOnlyPermission(p),
+        );
+        const cleanRevoke = (overrides?.revoke ?? []).filter(
+          (p) => !isOwnerOnlyPermission(p),
+        );
+        const cleaned =
+          cleanGrant.length > 0 || cleanRevoke.length > 0
+            ? {grant: cleanGrant, revoke: cleanRevoke}
+            : undefined;
+        return {
+          ...prev,
+          operators: prev.operators.map((op) =>
+            op.id === operatorId
+              ? {...op, customPermissions: cleaned}
+              : op,
+          ),
+          activities: [
+            makeActivity(
+              activeOperator,
+              `تحديث الصلاحيات المخصصة للمشغّل ${target.name}`,
+              'team',
+              target.name,
+            ),
+            ...prev.activities,
+          ].slice(0, 60),
+        };
+      });
+      notify('تم حفظ الصلاحيات المخصصة للعضو');
     },
     [commit, activeOperator, notify, requireOwnerSession],
   );
@@ -1097,6 +1208,9 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
       addOperator,
       updateOperator,
       toggleOperatorActive,
+      toggleRolePermission,
+      resetRolePermissions,
+      setOperatorPermissionOverrides,
       updateSettings,
       addCustomField,
       updateField,
@@ -1133,6 +1247,9 @@ export const AppStoreProvider: React.FC<{children: React.ReactNode}> = ({
       addOperator,
       updateOperator,
       toggleOperatorActive,
+      toggleRolePermission,
+      resetRolePermissions,
+      setOperatorPermissionOverrides,
       updateSettings,
       addCustomField,
       updateField,

@@ -19,8 +19,6 @@ import {SettingsView} from './components/settings/SettingsView';
 import {AppStoreProvider, useAppStore} from './context/AppStoreContext';
 import {useAuth} from './context/AuthContext';
 import {
-  ROLE_DEFAULT_TAB,
-  canAccessTab,
   parseTabFromLocation,
   resolveAllowedTab,
 } from './services/permissions';
@@ -34,7 +32,15 @@ import {
 
 const AppShell: React.FC = () => {
   const {isLoading, toasts, dismissToast, notify} = useAppStore();
-  const {isSignedIn, activeOperator, isOwnerSession, can} = useAuth();
+  const {
+    isSignedIn,
+    activeOperator,
+    isOwnerSession,
+    allowedTabs,
+    defaultTab,
+    can,
+    canViewTab,
+  } = useAuth();
 
   const [activeTab, setActiveTab] = useState<NavigationTab>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -71,19 +77,17 @@ const AppShell: React.FC = () => {
     null,
   );
 
-  // Central Route Guard: always enforce role-allowed tabs & rewrite URL if unauthorized
+  // Central Route Guard: always enforce dynamic role + per-operator allowed tabs
   const navigateGuarded = useCallback(
     (requested: NavigationTab, options?: {silent?: boolean}) => {
       if (!isSignedIn) return;
-      const role = activeOperator.role;
       const isSettingsBlocked =
-        requested === 'settings' && (!isOwnerSession || role !== 'owner');
-      const allowed = !isSettingsBlocked && canAccessTab(role, requested);
+        requested === 'settings' && (!isOwnerSession || activeOperator.role !== 'owner');
+      const allowed = !isSettingsBlocked && canViewTab(requested);
 
       if (!allowed) {
-        const fallback = ROLE_DEFAULT_TAB[role];
-        setActiveTab(fallback);
-        window.history.replaceState(null, '', `/${fallback}`);
+        setActiveTab(defaultTab);
+        window.history.replaceState(null, '', `/${defaultTab}`);
         if (!options?.silent) {
           notify('تم توجيهك إلى صفحتك المصرّح بها وفق صلاحيات حسابك.', 'info');
         }
@@ -96,10 +100,10 @@ const AppShell: React.FC = () => {
         window.history.replaceState(null, '', nextPath);
       }
     },
-    [isSignedIn, activeOperator.role, isOwnerSession, notify],
+    [isSignedIn, activeOperator.role, isOwnerSession, canViewTab, defaultTab, notify],
   );
 
-  // On sign-in, operator change, or impersonation switch: enforce landing page / route guard
+  // On sign-in, operator change, impersonation, or permission edit: enforce landing page / route guard
   useEffect(() => {
     if (!isSignedIn) {
       setPropertyFormOpen(false);
@@ -113,7 +117,7 @@ const AppShell: React.FC = () => {
     }
 
     const requested = parseTabFromLocation(window.location);
-    const resolved = resolveAllowedTab(activeOperator.role, requested);
+    const resolved = resolveAllowedTab(activeOperator.role, requested, allowedTabs);
     const blocked = Boolean(requested && requested !== resolved);
 
     setActiveTab(resolved);
@@ -121,14 +125,14 @@ const AppShell: React.FC = () => {
     if (blocked) {
       notify('تم توجيهك إلى صفحتك المصرّح بها وفق صلاحيات حسابك.', 'info');
     }
-  }, [isSignedIn, activeOperator.id, activeOperator.role, notify]);
+  }, [isSignedIn, activeOperator.id, activeOperator.role, allowedTabs.join(','), notify]);
 
   // Listen for browser back/forward or manual hash edits
   useEffect(() => {
     if (!isSignedIn) return;
     const syncFromUrl = () => {
       const requested = parseTabFromLocation(window.location);
-      navigateGuarded(requested ?? ROLE_DEFAULT_TAB[activeOperator.role]);
+      navigateGuarded(requested ?? defaultTab);
     };
     window.addEventListener('popstate', syncFromUrl);
     window.addEventListener('hashchange', syncFromUrl);
@@ -136,7 +140,7 @@ const AppShell: React.FC = () => {
       window.removeEventListener('popstate', syncFromUrl);
       window.removeEventListener('hashchange', syncFromUrl);
     };
-  }, [isSignedIn, activeOperator.role, navigateGuarded]);
+  }, [isSignedIn, defaultTab, navigateGuarded]);
 
   if (isLoading) {
     return (
@@ -153,9 +157,7 @@ const AppShell: React.FC = () => {
     return <LoginScreen />;
   }
 
-  const safeActiveTab = canAccessTab(activeOperator.role, activeTab)
-    ? activeTab
-    : ROLE_DEFAULT_TAB[activeOperator.role];
+  const safeActiveTab = canViewTab(activeTab) ? activeTab : defaultTab;
 
   const openNewProperty = () => {
     if (!can('properties.create')) return;
@@ -219,7 +221,7 @@ const AppShell: React.FC = () => {
         />
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto no-print">
-          {safeActiveTab === 'dashboard' && canAccessTab(activeOperator.role, 'dashboard') && (
+          {safeActiveTab === 'dashboard' && canViewTab('dashboard') && (
             <DashboardView
               onNavigate={(tab) => navigateGuarded(tab)}
               onQuickAddProperty={openNewProperty}
@@ -229,7 +231,7 @@ const AppShell: React.FC = () => {
             />
           )}
 
-          {safeActiveTab === 'properties' && canAccessTab(activeOperator.role, 'properties') && (
+          {safeActiveTab === 'properties' && canViewTab('properties') && (
             <PropertiesView
               onAdd={openNewProperty}
               onEdit={(prop) => {
@@ -240,7 +242,7 @@ const AppShell: React.FC = () => {
             />
           )}
 
-          {safeActiveTab === 'clients' && canAccessTab(activeOperator.role, 'clients') && (
+          {safeActiveTab === 'clients' && canViewTab('clients') && (
             <ClientsView
               onEdit={(cl) => {
                 setEditingClient(cl);
@@ -249,7 +251,7 @@ const AppShell: React.FC = () => {
             />
           )}
 
-          {safeActiveTab === 'contracts' && canAccessTab(activeOperator.role, 'contracts') && (
+          {safeActiveTab === 'contracts' && canViewTab('contracts') && (
             <ContractsView
               onEdit={(ct) => {
                 setDuplicatingContract(null);
@@ -265,7 +267,7 @@ const AppShell: React.FC = () => {
             />
           )}
 
-          {safeActiveTab === 'payments' && canAccessTab(activeOperator.role, 'payments') && (
+          {safeActiveTab === 'payments' && canViewTab('payments') && (
             <PaymentsView
               onRecordPayment={openRecordPayment}
               onPrintReceipt={(pay) => setPrintingReceipt(pay)}

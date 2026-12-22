@@ -24,6 +24,11 @@ export type Permission =
   | 'team.manage'
   | 'org.reset';
 
+export interface OperatorPermissionOverrides {
+  grant?: Permission[];
+  revoke?: Permission[];
+}
+
 export interface Operator {
   id: string;
   name: string;
@@ -33,6 +38,7 @@ export interface Operator {
   role: OperatorRole;
   pin: string; // Local demo credential; mapped to Supabase Auth in production
   active: boolean;
+  customPermissions?: OperatorPermissionOverrides;
   createdAt: string;
   lastActiveAt?: string;
 }
@@ -255,6 +261,7 @@ export interface AppDatabase {
   settings: AgencySettings;
   operators: Operator[];
   activeOperatorId: string;
+  rolePermissions?: Partial<Record<OperatorRole, Permission[]>>;
   fieldSchemas: FieldSchemas;
   properties: PropertyRecord[];
   clients: ClientRecord[];
